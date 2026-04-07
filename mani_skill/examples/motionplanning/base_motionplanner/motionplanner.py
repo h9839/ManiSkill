@@ -63,10 +63,50 @@ class BaseMotionPlanningSolver:
             user_joint_names=joint_names,
             move_group=move_group,
         )
-        planner.set_base_pose(np.hstack([self.base_pose.p, self.base_pose.q]))
+        base_pose = np.hstack([self.base_pose.p, self.base_pose.q])
+        try:
+            planner.set_base_pose(base_pose)
+        except TypeError:
+            planner.set_base_pose(mplib.Pose(self.base_pose))
         planner.joint_vel_limits = np.asarray(planner.joint_vel_limits) * self.joint_vel_limits
         planner.joint_acc_limits = np.asarray(planner.joint_acc_limits) * self.joint_acc_limits
         return planner
+
+    def _make_planner_pose(self, pose: sapien.Pose):
+        if hasattr(mplib, "Pose"):
+            return mplib.Pose(pose)
+        return np.concatenate([pose.p, pose.q])
+
+    def _plan_to_pose(self, pose: sapien.Pose, current_qpos: np.ndarray, **kwargs):
+        if hasattr(self.planner, "plan_pose"):
+            planner_kwargs = dict(kwargs)
+            planner_kwargs.pop("planner_name", None)
+            planner_kwargs.pop("use_point_cloud", None)
+            return self.planner.plan_pose(
+                self._make_planner_pose(pose),
+                current_qpos,
+                **planner_kwargs,
+            )
+        return self.planner.plan_qpos_to_pose(
+            np.concatenate([pose.p, pose.q]),
+            current_qpos,
+            **kwargs,
+        )
+
+    def _plan_screw(self, pose: sapien.Pose, current_qpos: np.ndarray, **kwargs):
+        if hasattr(self.planner, "plan_pose"):
+            planner_kwargs = dict(kwargs)
+            planner_kwargs.pop("use_point_cloud", None)
+            return self.planner.plan_screw(
+                self._make_planner_pose(pose),
+                current_qpos,
+                **planner_kwargs,
+            )
+        return self.planner.plan_screw(
+            np.concatenate([pose.p, pose.q]),
+            current_qpos,
+            **kwargs,
+        )
 
     def _update_grasp_visual(self, target: sapien.Pose) -> None:
         return None
@@ -100,8 +140,8 @@ class BaseMotionPlanningSolver:
         pose = to_sapien_pose(pose)
         self._update_grasp_visual(pose)
         pose = self._transform_pose_for_planning(pose)
-        result = self.planner.plan_qpos_to_pose(
-            np.concatenate([pose.p, pose.q]),
+        result = self._plan_to_pose(
+            pose,
             self.robot.get_qpos().cpu().numpy()[0],
             time_step=self.base_env.control_timestep,
             use_point_cloud=self.use_point_cloud,
@@ -125,8 +165,8 @@ class BaseMotionPlanningSolver:
         pose = to_sapien_pose(pose)
         self._update_grasp_visual(pose)
         pose = self._transform_pose_for_planning(pose)
-        result = self.planner.plan_qpos_to_pose(
-            np.concatenate([pose.p, pose.q]),
+        result = self._plan_to_pose(
+            pose,
             self.robot.get_qpos().cpu().numpy()[0],
             time_step=self.base_env.control_timestep,
             use_point_cloud=self.use_point_cloud,
@@ -148,18 +188,20 @@ class BaseMotionPlanningSolver:
         # try screw two times before giving up
         self._update_grasp_visual(pose)
         pose = self._transform_pose_for_planning(pose)
-        result = self.planner.plan_screw(
-            np.concatenate([pose.p, pose.q]),
+        result = self._plan_screw(
+            pose,
             self.robot.get_qpos().cpu().numpy()[0],
             time_step=self.base_env.control_timestep,
             use_point_cloud=self.use_point_cloud,
+            wrt_world=True,
         )
         if result["status"] != "Success":
-            result = self.planner.plan_screw(
-                np.concatenate([pose.p, pose.q]),
+            result = self._plan_screw(
+                pose,
                 self.robot.get_qpos().cpu().numpy()[0],
                 time_step=self.base_env.control_timestep,
                 use_point_cloud=self.use_point_cloud,
+                wrt_world=True,
             )
             if result["status"] != "Success":
                 print(result["status"])
